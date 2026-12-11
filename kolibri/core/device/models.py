@@ -221,8 +221,19 @@ class DeviceSettings(models.Model):
         _device_settings_memo.clear()
         self.pk = 1
         self.full_clean()
+        previous_allow_unlisted = (
+            type(self)
+            .objects.filter(pk=1)
+            .values_list("allow_peer_unlisted_channel_import", flat=True)
+            .first()
+        )
         out = super().save(*args, **kwargs)
         cache.set(DEVICE_SETTINGS_CACHE_KEY, self, 600)
+        if (
+            previous_allow_unlisted is not None
+            and previous_allow_unlisted != self.allow_peer_unlisted_channel_import
+        ):
+            ContentCacheKey.update_cache_key()
         return out
 
     def delete(self, *args, **kwargs):
