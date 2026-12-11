@@ -31,7 +31,8 @@ class DeviceSettingsTestCase(TestCase):
         ds = DeviceSettings.objects.get()
         ds.allow_peer_unlisted_channel_import = True
 
-        ds.save()
+        with self.captureOnCommitCallbacks(execute=True):
+            ds.save()
 
         self.assertNotEqual(ContentCacheKey.get_cache_key(), previous_key)
 
@@ -40,7 +41,8 @@ class DeviceSettingsTestCase(TestCase):
         previous_key = ContentCacheKey.get_cache_key()
         ds.name = "Renamed device"
 
-        ds.save()
+        with self.captureOnCommitCallbacks(execute=True):
+            ds.save()
 
         self.assertEqual(ContentCacheKey.get_cache_key(), previous_key)
 
@@ -50,8 +52,9 @@ class DeviceSettingsTestCase(TestCase):
         ds.allow_peer_unlisted_channel_import = True
         ds.landing_page = "invalid"
 
-        with self.assertRaises(ValidationError):
-            ds.save()
+        with self.captureOnCommitCallbacks(execute=True):
+            with self.assertRaises(ValidationError):
+                ds.save()
 
         self.assertEqual(ContentCacheKey.get_cache_key(), previous_key)
         self.assertFalse(
