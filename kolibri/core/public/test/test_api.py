@@ -37,6 +37,7 @@ from kolibri.core.device.models import DeviceSettings
 from kolibri.core.device.models import SyncQueue
 from kolibri.core.device.models import SyncQueueStatus
 from kolibri.core.device.utils import set_device_settings
+from kolibri.core.discovery.utils.network.client import NetworkClient
 from kolibri.core.public.constants.user_sync_options import HANDSHAKING_TIME
 from kolibri.core.public.constants.user_sync_options import MAX_CONCURRENT_SYNCS
 from kolibri.core.public.constants.user_sync_options import STALE_QUEUE_TIME
@@ -114,10 +115,11 @@ def create_mini_channel(channel_id, channel_name="channel", root_lang="en"):
 class PublicMetadataCacheTestCase(APITestCase):
     @classmethod
     def setUpTestData(cls):
-        provision_device()
+        _, cls.superuser = setup_device()
         Language.objects.create(id="en", lang_code="en")
         cls.channel_id = uuid.uuid4().hex
         create_mini_channel(channel_name="unlisted", channel_id=cls.channel_id)
+        set_channel_metadata_fields(cls.channel_id, public=False)
 
     def setUp(self):
         cache.clear()
@@ -151,6 +153,56 @@ class PublicMetadataCacheTestCase(APITestCase):
 
     def test_disabling_sharing_refreshes_public_metadata_cache(self):
         self._assert_sharing_change_refreshes_cache(True)
+
+    def _assert_peer_channel_list_refreshes(self, endpoint, conditional=False):
+        peer = self.client_class()
+        client = mock.Mock(device_info={})
+
+        def get_from_peer(path, params=None, headers=None):
+            return peer.get(
+                path,
+                data=params,
+                HTTP_IF_NONE_MATCH=(headers or {}).get("If-None-Match", ""),
+            )
+
+        client.get.side_effect = get_from_peer
+        url = reverse(f"kolibri:core:{endpoint}")
+        params = {"baseurl": "http://peer"}
+        with mock.patch.object(NetworkClient, "build_for_address", return_value=client):
+            for initially_allowed in (False, True):
+                with self.subTest(initially_allowed=initially_allowed):
+                    set_device_settings(
+                        allow_peer_unlisted_channel_import=initially_allowed
+                    )
+                    initial = self.client.get(url, params)
+                    self.assertEqual(initial.status_code, status.HTTP_200_OK)
+                    self.assertEqual(bool(initial.json()), initially_allowed)
+
+                    headers = {}
+                    if conditional:
+                        headers["HTTP_IF_NONE_MATCH"] = initial["ETag"]
+                        unchanged = self.client.get(url, params, **headers)
+                        self.assertEqual(
+                            unchanged.status_code, status.HTTP_304_NOT_MODIFIED
+                        )
+
+                    set_device_settings(
+                        allow_peer_unlisted_channel_import=not initially_allowed
+                    )
+                    refreshed = self.client.get(url, params, **headers)
+                    self.assertEqual(refreshed.status_code, status.HTTP_200_OK)
+                    self.assertEqual(
+                        [channel["id"] for channel in refreshed.json()],
+                        [] if initially_allowed else [self.channel_id],
+                    )
+                    self.assertIn("no-cache", refreshed["Cache-Control"])
+
+    def test_peer_channel_list_revalidates_old_etag_after_sharing_changes(self):
+        self._assert_peer_channel_list_refreshes("channel-list", conditional=True)
+
+    def test_peer_import_channel_list_refreshes_after_sharing_changes(self):
+        self.client.force_authenticate(self.superuser)
+        self._assert_peer_channel_list_refreshes("remotechannel-list")
 
 
 class PublicAPITestCase(APITestCase):
